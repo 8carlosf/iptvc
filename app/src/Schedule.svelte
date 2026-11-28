@@ -69,7 +69,7 @@
   const page = $derived(Math.ceil(view / rowPx) || 10);
   const first = $derived(Math.max(0, Math.floor(top / rowPx) - page));
   const last = $derived(Math.min(rows.length, Math.ceil((top + view) / rowPx) + page));
-  $effect(() => onneed(first, last));
+  $effect(() => { void rows; onneed(first, last); }); // a new list can fill the same range: ask again
   const loaded = $derived(rows.filter((r) => r.programmes).length);
   const shown = $derived(rows.slice(first, last).map((r) => ({ r, ps: r.programmes?.filter((p) => p.end > start && p.start < end) })));
   const live = (p: Programme) => p.start <= now && now < p.end;
