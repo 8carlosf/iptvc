@@ -53,7 +53,17 @@ export class Xtream implements Provider {
 
   categories = async (kind: Kind): Promise<Category[]> => JSON.parse(await this.get({ action: ACTIONS[kind][0] }));
   load = async (kind: Kind): Promise<number> => core.load(kind, await this.get({ action: ACTIONS[kind][1] }));
-  epg = async (item: Item) => core.epg(await this.get({ action: 'get_simple_data_table', stream_id: item.id }));
+  /** Each channel's guide as the server sent it, for an hour; parsed on each use, since what's archived moves with now. */
+  private guides = new Map<number, { at: number; text: Promise<string> }>();
+  epg = async (item: Item) => {
+    let g = this.guides.get(item.id);
+    if (!g || Date.now() - g.at > 3600_000) {
+      g = { at: Date.now(), text: this.get({ action: 'get_simple_data_table', stream_id: item.id }) };
+      this.guides.set(item.id, g);
+      g.text.catch(() => this.guides.delete(item.id)); // a failure is asked again next time
+    }
+    return core.epg(await g.text);
+  };
   series = async (id: number): Promise<SeriesInfo> => JSON.parse(await this.get({ action: 'get_series_info', series_id: id }));
 
   image = (url: string) => (this.upstream && url.startsWith(this.upstream) ? this.base + url.slice(this.upstream.length) : url);

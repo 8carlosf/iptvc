@@ -1,8 +1,11 @@
-// Where the app is, as a link: #/live/2/watch/1795740000, #/movies/cat/101?q=gun, #/series/1/watch/20002 …
+// Where the app is, as a link: #/live/2/watch/1795740000, #/movies/cat/101?q=gun, #/series/1/watch/20002,
+// #/guide/cat/News?q=final (the live channels' programme guide) …
 import type { Kind } from './core';
 
 export type Route = {
   tab: Kind;
+  /** Live: the programme guide across the listed channels, instead of the channel list. */
+  grid?: boolean;
   cat?: string;
   /** M3U: country code. */
   country?: string;
@@ -22,7 +25,7 @@ const KIND = Object.fromEntries(Object.entries(SLUG).map(([k, v]) => [v, k])) as
 export function parse(hash: string): Route {
   const [path, query = ''] = hash.replace(/^#\/?/, '').split('?');
   const [slug, ...rest] = path.split('/').filter(Boolean).map(decodeURIComponent);
-  const r: Route = { tab: KIND[slug] ?? 'live' };
+  const r: Route = slug === 'guide' ? { tab: 'live', grid: true } : { tab: KIND[slug] ?? 'live' };
   const params = new URLSearchParams(query);
   const q = params.get('q');
   if (q) r.q = q;
@@ -43,7 +46,7 @@ export function parse(hash: string): Route {
 }
 
 export function format(r: Route): string {
-  const parts: (string | number)[] = [SLUG[r.tab]];
+  const parts: (string | number)[] = [r.grid ? 'guide' : SLUG[r.tab]];
   if (r.id !== undefined) {
     parts.push(r.id);
     if (r.watch) {

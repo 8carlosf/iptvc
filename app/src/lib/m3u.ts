@@ -6,7 +6,8 @@ export class M3u implements Provider {
   readonly kinds: Kind[] = ['live'];
   private guide: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly url: string, readonly guideUrl = '', private username = '', private password = '') {}
+  /** `url`, `guideUrl`: an address, or a file picked on this device. */
+  constructor(readonly url: string | File, readonly guideUrl: string | File = '', private username = '', private password = '') {}
 
   /** The panel convention for M3U accounts: username/password as query parameters. */
   private withAccount(url: string) {
@@ -18,11 +19,17 @@ export class M3u implements Provider {
   }
 
   async auth() {
-    const r = await fetch(this.withAccount(this.url));
-    if (!r.ok) throw new Error(`Playlist: HTTP ${r.status}`);
-    if (!core.loadM3u(await r.text())) throw new Error('No channels found in this playlist');
+    let text: string;
+    if (this.url instanceof File) text = await this.url.text();
+    else {
+      const r = await fetch(this.withAccount(this.url));
+      if (!r.ok) throw new Error(`Playlist: HTTP ${r.status}`);
+      text = await r.text();
+    }
+    if (!core.loadM3u(text)) throw new Error('No channels found in this playlist');
     // The guide can be large; channels show at once and guides fill in when it's ready.
-    if (this.guideUrl) this.guide = loadGuide(this.withAccount(this.guideUrl)).catch((e) => console.warn('Guide:', e));
+    const g = this.guideUrl;
+    if (g) this.guide = loadGuide(g instanceof File ? g : this.withAccount(g)).catch((e) => console.warn('Guide:', e));
   }
 
   categories = async () => core.categories('live').map((c) => ({ category_id: c.id, category_name: c.id }));
@@ -34,10 +41,14 @@ export class M3u implements Provider {
 }
 
 /** Fetches an XMLTV guide (plain or gzipped, told apart by its first bytes) into the Rust core. */
-async function loadGuide(url: string) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  let bytes = new Uint8Array(await r.arrayBuffer());
+async function loadGuide(from: string | File) {
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (from instanceof File) bytes = new Uint8Array(await from.arrayBuffer());
+  else {
+    const r = await fetch(from);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    bytes = new Uint8Array(await r.arrayBuffer());
+  }
   if (bytes[0] === 0x1f && bytes[1] === 0x8b)
     bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   core.loadXmltv(new TextDecoder().decode(bytes));

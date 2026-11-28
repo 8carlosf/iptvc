@@ -3,8 +3,9 @@
   import type { Item, Programme } from './lib/core';
   import Icon from './Icon.svelte';
 
-  let { channel, guide, loading, logo, onwatch, onclose }: {
-    channel: Item; guide: Programme[]; loading: boolean; logo: string;
+  /** `picked`: a programme's start, shown in full above the list. */
+  let { channel, guide, loading, logo, onwatch, onclose, picked = $bindable() }: {
+    channel: Item; guide: Programme[]; loading: boolean; logo: string; picked?: number;
     onwatch: (from?: number) => void; onclose: () => void;
   } = $props();
 
@@ -23,9 +24,10 @@
       : d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
   };
 
-  // Bring the programme on air into view once the guide arrives.
+  const pick = $derived(guide.find((p) => p.start === picked));
+  // Bring the picked programme (else the one on air) into view once the guide arrives.
   $effect(() => {
-    if (guide.length) tick().then(() => list?.querySelector('.now')?.scrollIntoView({ block: 'center' }));
+    if (guide.length) void picked, tick().then(() => list?.querySelector('.picked, .now')?.scrollIntoView({ block: 'center' }));
   });
 </script>
 
@@ -38,7 +40,28 @@
     </div>
     <button class="icon-btn close" onclick={onclose} aria-label="Close guide"><Icon name="close" /></button>
   </header>
-  <button class="btn live" onclick={() => onwatch()}><span class="dot"></span> Watch live</button>
+  {#if pick}
+    {@const live = pick.start <= now && now < pick.end}
+    <article class="card">
+      <p class="when">{day(pick.start)} · {time(pick.start)} – {time(pick.end)}{#if live}<span class="pill">LIVE</span>{/if}</p>
+      <h3>{pick.title}</h3>
+      {#if live}<span class="progress"><span style:width="{((now - pick.start) / (pick.end - pick.start)) * 100}%"></span></span>{/if}
+      {#if pick.desc}<p class="full">{pick.desc}</p>{/if}
+      <div class="acts">
+        {#if pick.archive}
+          <button class="btn live" onclick={() => onwatch(pick.start)}><Icon name="play" size={16} /> Watch now</button>
+        {:else}
+          <button class="btn live" onclick={() => onwatch()}><span class="dot"></span> Watch live</button>
+          <!-- A programme on air is never flagged as archived yet: the channel's catch-up decides. -->
+          {#if live && channel.archive}<button class="btn" onclick={() => onwatch(pick.start)}><Icon name="history" size={16} /> From the start</button>{/if}
+        {/if}
+      </div>
+      {#if pick.start > now}<p class="hint">Starts at {time(pick.start)}.</p>
+      {:else if !pick.archive && !live}<p class="hint">Not available to catch up.</p>{/if}
+    </article>
+  {:else}
+    <button class="btn live solo" onclick={() => onwatch()}><span class="dot"></span> Watch live</button>
+  {/if}
 
   {#if loading}
     <div class="state"><span class="spinner"></span></div>
@@ -50,7 +73,7 @@
     {#each guide as p, i (p.start)}
       {@const live = p.start <= now && now < p.end}
       {#if i === 0 || day(p.start) !== day(guide[i - 1].start)}<li class="day">{day(p.start)}</li>{/if}
-      <li class:now={live} class:past={p.end <= now}>
+      <li class:now={live} class:past={p.end <= now} class:picked={p.start === picked}>
         <button disabled={!p.archive && !live} title={p.desc || p.title} onclick={() => onwatch(live ? undefined : p.start)}>
           <time>{time(p.start)}</time>
           <span class="body">
@@ -77,7 +100,16 @@
   h2 { font-size: 1.1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .title p { display: flex; align-items: center; gap: 0.3rem; color: var(--muted); font-size: 0.85rem; margin-top: 0.15rem; }
   .close { display: none; }
-  .live { margin: 0 1.25rem 0.75rem; height: 2.5rem; background: var(--text); color: var(--bg); }
+  .live { height: 2.5rem; background: var(--text); color: var(--bg); }
+  .solo { margin: 0 1.25rem 0.75rem; }
+  .card { display: grid; gap: 0.5rem; margin: 0 1.25rem 0.75rem; padding: 1rem; border-radius: var(--radius); background: var(--surface-2); max-height: 55%; overflow: auto; }
+  .when { display: flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .card h3 { font-size: 1.05rem; font-weight: 600; }
+  .full { color: var(--muted); font-size: 0.9rem; line-height: 1.45; white-space: pre-line; }
+  .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+  .acts .btn { flex: 1; height: 2.5rem; }
+  .hint { color: var(--faint); font-size: 0.85rem; }
+  .picked button { box-shadow: inset 0 0 0 1px rgb(124 156 255 / 0.5); }
   .live:hover { background: #fff !important; }
   .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px rgb(240 72 72 / 0.25); }
   .state { display: grid; place-items: center; padding: 2rem 1.25rem; color: var(--muted); text-align: center; }

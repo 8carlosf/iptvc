@@ -1,10 +1,21 @@
 # iptvc
 
 A browser-only IPTV player (PWA), live at **https://8carlosf.github.io/iptvc/**. Sources:
-- **M3U playlist** (the default; prefilled with [iptv-org](https://github.com/iptv-org/iptv)'s public one), with an
-  optional account (sent as `username`/`password` query parameters) and XMLTV guide: live channels, filtered by
-  `group-title` and by the country code in `tvg-id`, guides matched by `tvg-id`.
+- **M3U playlist** (the default; prefilled with [iptv-org](https://github.com/iptv-org/iptv)'s public one), by address
+  or as a file opened from the device, with an optional account (sent as `username`/`password` query parameters) and
+  XMLTV guide (also an address or a file): live channels, filtered by `group-title` and by the country code in
+  `tvg-id`, guides matched by `tvg-id`.
 - **Xtream Codes**: live TV, movies, series and catch-up.
+
+With a guide there's a **Guide** tab: a channel × time grid of the listed channels (one day at a time, scrolled
+sideways by trackpad, Shift + wheel, the arrow keys or its buttons) with a now line, and a search that lights up
+matching programmes in the grid or lists them as on now, coming up and earlier. Click a programme for its details
+(watch live, from the start, or catch-up), double-click to play it. The player's timeline shows the next two hours
+of the guide too.
+
+![Channels with a channel's guide](docs/screenshots/channels.png)
+
+**[More screenshots →](docs/screenshots.md)**
 
 Public playlists get channel checks: free ones from the playlist itself (needs a Referer or a TV app's User-Agent,
 http-only, region-locked, part-time), and a **Check** button for lists of up to 300 channels that asks each stream
