@@ -13,6 +13,9 @@ const cases: [string, Route][] = [
   ['#/series/1/watch/20002', { tab: 'series', id: 1, watch: true, episode: '20002' }],
   ['#/live/cat/News?country=uk', { tab: 'live', cat: 'News', country: 'uk' }],
   ['#/live?country=fr&q=jazz', { tab: 'live', country: 'fr', q: 'jazz' }],
+  ['#/guide', { tab: 'live', grid: true }],
+  ['#/guide/cat/News?country=uk&q=final', { tab: 'live', grid: true, cat: 'News', country: 'uk', q: 'final' }],
+  ['#/guide/2/watch/1795740000', { tab: 'live', grid: true, id: 2, watch: true, at: 1795740000 }],
 ];
 
 describe('route', () => {

@@ -9,11 +9,13 @@
   import { CHECK_MAX, checkAll, FAILED, results } from './lib/health';
   import type { Health } from './lib/diagnose';
   import Guide from './Guide.svelte';
+  import Schedule, { type Row } from './Schedule.svelte';
   import Icon from './Icon.svelte';
   import LoginForm, { type Sources } from './Login.svelte';
   import Series from './Series.svelte';
 
   const PAGE = 120;
+  /** The guide shows this many channels at most; with Xtream (a request each) it asks this many. */
   const TABS: { kind: Kind; label: string; noun: string }[] = [
     { kind: 'live', label: 'Live TV', noun: 'channels' },
     { kind: 'vod', label: 'Movies', noun: 'movies' },
@@ -35,6 +37,7 @@
   }
   let sources = $state<Sources>(savedSources());
   let password = $state(''); // for this session only
+  let files = $state<{ m3u?: File; guide?: File }>({}); // opened from this device; like the password, never stored
   let xt = $state<Provider | null>(null);
   let signingIn = $state(false);
   let loading = $state(false);
@@ -99,6 +102,16 @@
   let mediaKey = ''; // what's playing, so re-applying the same route doesn't restart it
   let route = $state<Route>(parse(location.hash));
   let listKey = '';
+  // The programme guide (#/guide): every listed channel, its programmes fetched as its row nears the screen.
+  let gridRows = $state.raw<Row[]>([]);
+  let gridKey = '';
+  let gridAsked = new Set<number>();
+  let gridQueue: number[] = [];
+  let gridBusy = false;
+  /** The guide's programme shown in the channel panel (its start), picked in the guide. */
+  let picked = $state<number>();
+  /** In the guide, the search box looks for programmes, not channels. */
+  const listQ = $derived(route.grid ? '' : q);
 
   let scroller = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
@@ -113,7 +126,7 @@
     try {
       localStorage.sources = JSON.stringify(sources);
       const x: Provider = sources.mode === 'm3u'
-        ? new M3u(sources.m3u.url.trim(), sources.m3u.guide.trim(), sources.m3u.username.trim(), password)
+        ? new M3u(files.m3u ?? sources.m3u.url.trim(), files.guide ?? sources.m3u.guide.trim(), sources.m3u.username.trim(), password)
         : new Xtream({ server: sources.xtream.server, username: sources.xtream.username, password });
       await x.auth();
       xt = x;
@@ -149,6 +162,7 @@
     q = r.q ?? '';
     const key = `${tab}|${cat[tab]}|${country}|${q}|${unlikely}`;
     if (key !== listKey) { listKey = key; search(); }
+    if (r.grid && tab === 'live') loadGrid();
     const item = r.id !== undefined ? core.query(tab, { ids: [r.id], limit: 1 }).items[0] : undefined;
 
     if (tab === 'live' && item) {
@@ -200,15 +214,48 @@
 
   function search(more = false) {
     if (!loaded.has(tab)) return;
+    const q = listQ;
     const r = core.query(tab, { cat: q ? '' : cat[tab], country: q ? '' : country, exclude: unlikely, skip: failedIds(), q, offset: more ? items.length : 0, limit: PAGE });
     items = more ? [...items, ...r.items] : r.items;
     total = r.total;
     if (!more) scroller?.scrollTo(0, 0);
   }
 
+  /** The guide's rows: the listed channels, no programmes yet (a playlist without a guide has none to show). */
+  function loadGrid() {
+    const key = `${cat.live ?? ''}|${country}|${unlikely}|${failedIds()}`;
+    if (key === gridKey) return;
+    gridKey = key;
+    gridAsked = new Set();
+    gridQueue = [];
+    const noGuide = xt instanceof M3u && !xt.guideUrl;
+    gridRows = noGuide ? [] : core.query('live', { cat: cat.live, country, exclude: unlikely, skip: failedIds(), limit: 1e6 }).items.map((item) => ({ item }));
+  }
+
+  /** Fetches rows `from`–`to` (those in view and a page around), six channels at a time; rows scrolled past are dropped from the queue. */
+  function gridNeed(from: number, to: number) {
+    gridQueue = [];
+    for (let i = from; i < to; i++) if (!gridAsked.has(i)) gridQueue.push(i);
+    if (!gridBusy) void gridPump();
+  }
+  async function gridPump() {
+    gridBusy = true;
+    while (gridQueue.length) {
+      const key = gridKey, x = xt!, batch = gridQueue.splice(0, 6);
+      batch.forEach((i) => gridAsked.add(i));
+      const got = await Promise.all(batch.map((i) => x.epg(gridRows[i].item).catch(() => [])));
+      if (gridKey !== key || xt !== x) continue;
+      const next = gridRows.slice();
+      batch.forEach((i, n) => (next[i] = { item: next[i].item, programmes: got[n] }));
+      gridRows = next;
+    }
+    gridBusy = false;
+  }
+
   /** Selects a live channel: its guide loads alongside. */
   function select(item: Item) {
     channel = item;
+    picked = undefined;
     guide = [];
     guideLoading = true;
     // By id: `channel` holds Svelte's reactive proxy of `item`, never `item` itself.
@@ -228,7 +275,7 @@
   }
 
   // The list a click came from stays in the URL alongside what was opened.
-  const here = () => ({ tab, cat: route.cat, country: route.country, q: route.q });
+  const here = () => ({ tab, grid: route.grid, cat: route.cat, country: route.country, q: route.q });
 
   // Sidebar filters. M3U lists are counted by the core, each narrowed by the other filter; Xtream has its own
   // category list (and no countries).
@@ -250,8 +297,10 @@
   const countryName = (code: string) => { try { return regions.of(iso(code)) ?? code; } catch { return code.toUpperCase(); } };
   const flag = (code: string) => String.fromCodePoint(...[...iso(code)].map((c) => 0x1f1a5 + c.charCodeAt(0)));
   const catLabel = $derived(catList.find((c) => c.id === cat[tab])?.label ?? cat[tab] ?? '');
-  const filterCat = (id: string) => go({ tab, cat: id || undefined, country: route.country });
-  const filterCountry = (code: string) => go({ tab, cat: route.cat, country: code || undefined });
+  const filterCat = (id: string) => go({ tab, grid: route.grid, cat: id || undefined, country: route.country, q: route.grid ? route.q : undefined });
+  const filterCountry = (code: string) => go({ tab, grid: route.grid, cat: route.cat, country: code || undefined, q: route.grid ? route.q : undefined });
+  /** Live list ⇄ guide: the same channels, so the filters carry over. */
+  const liveView = (grid: boolean) => go({ tab: 'live', grid: grid || undefined, ...(tab === 'live' ? { cat: route.cat, country: route.country } : {}) });
   const open = (it: Item, watch = false) => go({ ...here(), id: it.id, watch: watch || tab === 'vod' });
   const watchChannel = (from?: number) => channel && go({ ...here(), id: channel.id, watch: true, at: from });
   const playEpisode = (ep: Episode) => go({ ...here(), id: showId, watch: true, episode: ep.id });
@@ -292,6 +341,9 @@
     guide = [];
     guideLoading = false;
     guideLoad = Promise.resolve();
+    gridRows = [];
+    gridKey = '';
+    gridQueue = [];
     show = null;
     showId = 0;
     media = null;
@@ -314,7 +366,7 @@
     if (media || !xt) return;
     const typing = e.target instanceof HTMLInputElement;
     if (e.key === '/' && !typing) { e.preventDefault(); searchBox?.focus(); }
-    else if (e.key === 'Escape' && typing && q) go({ tab, cat: route.cat }, true);
+    else if (e.key === 'Escape' && typing && q) go({ tab, grid: route.grid, cat: route.cat, country: route.grid ? route.country : undefined }, true);
     else if (e.key === 'Escape' && channel) go(here());
   }
 </script>
@@ -324,19 +376,24 @@
 {#if !xt && signingIn && !error && localStorage.sources}
   <div class="state full-page"><span class="spinner"></span></div>
 {:else if !xt}
-  <LoginForm bind:sources bind:password busy={signingIn} {error} onsubmit={connect} />
+  <LoginForm bind:sources bind:password bind:files busy={signingIn} {error} onsubmit={connect} />
 {:else}
   <div class="app" class:with-guide={!!channel}>
     <header class="top">
       <div class="brand"><span class="mark"><Icon name="tv" size={18} /></span><span>iptvc</span></div>
       <nav class="tabs" aria-label="Sections">
         {#each tabs as t}
-          <button class:on={tab === t.kind} aria-current={tab === t.kind ? 'page' : undefined} onclick={() => go({ tab: t.kind })}>{t.label}</button>
+          {@const on = tab === t.kind && !route.grid}
+          <button class:on aria-current={on ? 'page' : undefined} onclick={() => (t.kind === 'live' ? liveView(false) : go({ tab: t.kind }))}>{t.label}</button>
+          {#if t.kind === 'live'}
+            <button class:on={tab === 'live' && route.grid} aria-current={tab === 'live' && route.grid ? 'page' : undefined} onclick={() => liveView(true)}>Guide</button>
+          {/if}
         {/each}
       </nav>
       <label class="search">
         <Icon name="search" size={17} />
-        <input bind:this={searchBox} type="search" placeholder="Search {noun}" bind:value={q} oninput={() => go({ tab, cat: route.cat, q: q || undefined }, true)} />
+        <input bind:this={searchBox} type="search" placeholder={route.grid ? 'Search the guide' : `Search ${noun}`} bind:value={q}
+          oninput={() => go({ tab, grid: route.grid, cat: route.cat, country: route.grid ? route.country : undefined, q: q || undefined }, true)} />
         {#if !q}<kbd>/</kbd>{/if}
       </label>
       <button class="icon-btn" onclick={signOut} title="Sign out" aria-label="Sign out"><Icon name="logout" size={19} /></button>
@@ -358,25 +415,29 @@
         {#if facet === 'country' && cat[tab]}<button class="chip-filter" onclick={() => filterCat('')}>{catLabel} <Icon name="close" size={13} /></button>{/if}
       {/if}
       {#if facet === 'country' && countryList.length}
-        <button class:on={!country && !q} onclick={() => filterCountry('')}>All countries</button>
+        <button class:on={!country && !listQ} onclick={() => filterCountry('')}>All countries</button>
         {#each countryList as c (c.id)}
-          <button class:on={country === c.id && !q} onclick={() => filterCountry(c.id)}>
+          <button class:on={country === c.id && !listQ} onclick={() => filterCountry(c.id)}>
             <span class="label">{flag(c.id)} {countryName(c.id)}</span><span class="count">{c.count}</span>
           </button>
         {/each}
       {:else}
-        <button class:on={!cat[tab] && !q} onclick={() => filterCat('')}>All {noun}</button>
+        <button class:on={!cat[tab] && !listQ} onclick={() => filterCat('')}>All {noun}</button>
         {#each catList as c (c.id)}
-          <button class:on={cat[tab] === c.id && !q} onclick={() => filterCat(c.id)}>
+          <button class:on={cat[tab] === c.id && !listQ} onclick={() => filterCat(c.id)}>
             <span class="label">{c.label}</span>{#if c.count}<span class="count">{c.count}</span>{/if}
           </button>
         {/each}
       {/if}
     </nav>
 
-    <main bind:this={scroller}>
+    <main bind:this={scroller} class:full={route.grid && tab === 'live'}>
       {#if error}<p class="banner" role="alert">{error} <button onclick={() => (error = '')} aria-label="Dismiss"><Icon name="close" size={16} /></button></p>{/if}
-      {#if show}
+      {#if route.grid && tab === 'live'}
+        <Schedule rows={gridRows} {loading} {q} onneed={gridNeed} logo={(it) => (it.icon ? xt!.image(it.icon) : '')}
+          empty={xt instanceof M3u && !xt.guideUrl ? 'This playlist has no guide. Add an XMLTV guide (an address or a file) when signing in.' : 'No channels here.'}
+          onwatch={(it, at) => go({ ...here(), id: it.id, watch: true, at })} onchannel={(it, at) => { go({ ...here(), id: it.id }); picked = at; }} />
+      {:else if show}
         <Series info={show} image={xt.image} onplay={playEpisode} onback={() => go(here())} />
       {:else if loading}
         <div class="state"><span class="spinner"></span><p>Loading {noun}…</p></div>
@@ -436,7 +497,7 @@
 
     {#if channel}
       <aside class="guide">
-        <Guide {channel} {guide} loading={guideLoading} logo={channel.icon ? xt.image(channel.icon) : ''} onwatch={watchChannel} onclose={() => go(here())} />
+        <Guide {channel} {guide} bind:picked loading={guideLoading} logo={channel.icon ? xt.image(channel.icon) : ''} onwatch={watchChannel} onclose={() => go(here())} />
       </aside>
     {/if}
   </div>
@@ -487,6 +548,8 @@
     background: var(--accent-soft) !important; color: var(--text) !important; font-size: 0.82rem; }
 
   main { overflow: auto; padding: 1.5rem; min-width: 0; }
+  main.full { overflow: hidden; padding: 0; display: flex; flex-direction: column; }
+  main.full .banner { margin: 0.75rem 1rem 0; }
   .heading { display: flex; align-items: baseline; gap: 0.6rem; margin-bottom: 1rem; }
   .heading h1 { font-size: 1.35rem; font-weight: 650; letter-spacing: -0.01em; }
   .heading span { color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -555,6 +618,7 @@
     .cats { flex-direction: row; border: 0; border-bottom: 1px solid var(--border); padding: 0.5rem 0.75rem; }
     .cats button { flex: none; padding: 0.35rem 0.8rem; border-radius: 999px; background: var(--surface); }
     main { padding: 1rem 0.75rem; }
+    main.full { padding: 0; }
     .guide { position: fixed; inset: 0; z-index: 5; border: 0; }
     .posters { grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 1rem 0.6rem; }
     .quick { opacity: 1; }

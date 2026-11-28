@@ -13,7 +13,7 @@
     guide?: Programme[];
   };
 
-  /** The live/catch-up timeline shows this much either side of where you are (up to now). */
+  /** The live/catch-up timeline shows this much either side of where you are (past now only with a guide). */
   const HALF = 2 * 3600;
   /** Landing within this fraction of either end of the bar re-centres it there. */
   const RECENTER = 0.25;
@@ -84,14 +84,17 @@
   let center = $state<number | null>(null);
   const oldest = $derived(edge - (media.rewind?.window ?? 0));
   const viewStart = $derived(Math.max(oldest, center === null ? edge - HALF : center - HALF));
-  const viewEnd = $derived(center === null ? edge : Math.min(edge, center + HALF));
+  // With a guide the bar also shows what's coming up: programmes ahead of now, which can't be played yet.
+  const ahead = $derived(stream && media.guide?.some((p) => p.end > edge) ? HALF : 0);
+  const viewEnd = $derived(center === null ? edge + ahead : Math.min(edge + ahead, center + HALF));
   const span = $derived(viewEnd - viewStart);
   const fmt = (s: number) => new Date(Math.max(0, s) * 1000).toISOString().slice(s >= 3600 ? 11 : 14, 19);
   const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   /** Timeline position (%) of unix time `t`. */
   const pct = (t: number) => ((t - viewStart) / span) * 100;
   const chapters = $derived((media.guide ?? []).filter((p) => p.end > viewStart && p.start < viewEnd));
-  const onAir = $derived(stream ? media.guide?.find((p) => p.start <= now && now < p.end) : undefined);
+  const watching = $derived(mode === 'native' ? edge : now); // the browser's own player: at the live edge
+  const onAir = $derived(stream ? media.guide?.find((p) => p.start <= watching && watching < p.end) : undefined);
   let tip = $state<{ x: number; text: string; p?: Programme; img?: string } | null>(null);
 
   /** Grabs a timeline preview at `now` from `frame` unless one is near already (watched before). */
@@ -108,7 +111,7 @@
   let scrub = $state<number | null>(null);
   let pending = $state<number | null>(null);
   const shown = $derived(scrub ?? pending ?? now);
-  const fraction = $derived(stream ? pct(shown) / 100 : length ? shown / length : 0);
+  const fraction = $derived(stream ? pct(mode === 'native' ? watching : shown) / 100 : length ? shown / length : 0);
   let wokeFromIdle = false; // a click on hidden controls only brings them back
 
   function timeAt(e: PointerEvent) {
@@ -118,8 +121,9 @@
   }
 
   function press(e: PointerEvent) {
+    if (stream && (!media.rewind || mode === 'native')) return hover(e); // the guide only: nothing to seek to
     bar!.setPointerCapture(e.pointerId);
-    scrub = timeAt(e).t;
+    scrub = Math.min(timeAt(e).t, edge);
     hover(e);
   }
 
@@ -133,7 +137,7 @@
 
   function hover(e: PointerEvent) {
     const { r, x, t } = timeAt(e);
-    if (scrub !== null) scrub = t;
+    if (scrub !== null) scrub = Math.min(t, edge); // the hint can look ahead; playback can't
     const img = near(media.url, t, THUMB_EVERY);
     const at = Math.min(Math.max(x, 100), r.width - 100); // keep the bubble inside the bar
     if (!stream) return void (tip = { x: at, text: fmt(t), img });
@@ -272,6 +276,7 @@
     if (pending !== null && !video.paused && !buffering) pending = null;
     picture = soft ? (canvas.width ? `${canvas.width}×${canvas.height}` : '') : video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : '';
     if (!video.paused && video.readyState >= 3) { retries = 0; reconnecting = false; }
+    edge = Date.now() / 1000;
     if (mode === 'native') {
       now = video.currentTime;
       length = Number.isFinite(video.duration) ? video.duration : 0;
@@ -283,7 +288,6 @@
       return;
     }
     if (mode !== 'remux') return;
-    edge = Date.now() / 1000;
     // Paused at live: the position stays where it stopped while now moves on.
     if (!pausedLive) now = stream ? (from === null ? edge : from + video.currentTime - origin) : video.currentTime - origin;
     // Played past the window (only once settled: while a new stream starts, `now` still uses the old one's timing).
@@ -430,13 +434,14 @@
   </header>
 
   <footer class="chrome bottom">
-    {#if (stream && media.rewind) || (!stream && length)}
-      <div class="bar" bind:this={bar} role="slider" tabindex="-1" aria-label="Position" aria-valuenow={Math.round(shown)}
+    {#if (stream && (media.rewind || ahead)) || (!stream && length)}
+      <div class="bar" class:guide-only={stream && (!media.rewind || mode === 'native')} bind:this={bar} role="slider" tabindex="-1" aria-label="Position" aria-valuenow={Math.round(shown)}
         aria-valuemin={Math.round(stream ? viewStart : 0)} aria-valuemax={Math.round(stream ? viewEnd : length)}
         onpointerdown={press} onpointermove={hover} onpointerup={release} onpointercancel={() => (scrub = null)}
         onpointerleave={() => scrub === null && (tip = null)}>
         {#if tip?.p}<b class="hl" style:left="{Math.max(0, pct(tip.p.start))}%" style:right="{Math.max(0, 100 - pct(tip.p.end))}%"></b>{/if}
         {#if stream}
+          {#if viewEnd > edge}<b class="ahead" style:left="{Math.max(0, pct(edge))}%"></b>{/if}
           {#each chapters as c (c.start)}{#if c.start > viewStart}<i style:left="{pct(c.start)}%"></i>{/if}{/each}
         {/if}
         <span class="fill" style:width="{fraction * 100}%"></span>
@@ -523,7 +528,11 @@
   .bar:hover .fill { height: 6px; }
   .bar i { position: absolute; z-index: 1; width: 3px; height: 6px; margin-left: -1.5px; background: rgb(0 0 0 / 0.75); pointer-events: none; }
   .bar .hl { position: absolute; height: 6px; border-radius: 4px; background: rgb(255 255 255 / 0.45); pointer-events: none; }
+  .bar .ahead { position: absolute; right: 0; height: 4px; border-radius: 0 4px 4px 0; background: rgb(0 0 0 / 0.5); pointer-events: none; transition: height 0.15s var(--ease); }
+  .bar:hover .ahead { height: 6px; }
   .bar { cursor: pointer; touch-action: none; }
+  .bar.guide-only { cursor: default; }
+  .guide-only .knob { display: none; }
   .knob { position: absolute; z-index: 2; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; pointer-events: none;
     transform: scale(0); transition: transform 0.15s var(--ease); }
   .bar:hover .knob, .bar:active .knob { transform: scale(1); }

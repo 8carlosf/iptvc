@@ -10,9 +10,12 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
 
-  let { sources = $bindable(), password = $bindable(), busy, error, onsubmit }: {
-    sources: Sources; password: string; busy: boolean; error: string; onsubmit: () => void;
+  /** `files`: a playlist or guide opened from this device instead of an address (kept for this visit only). */
+  let { sources = $bindable(), password = $bindable(), files = $bindable(), busy, error, onsubmit }: {
+    sources: Sources; password: string; files: { m3u?: File; guide?: File }; busy: boolean; error: string; onsubmit: () => void;
   } = $props();
+
+  const size = (f: File) => (f.size < 1e6 ? `${Math.max(1, Math.round(f.size / 1e3))} kB` : `${(f.size / 1e6).toFixed(1)} MB`);
 
   /** Credentials pasted inside a playlist URL move to the fields, so the remembered URL never holds the password. */
   function liftCredentials() {
@@ -35,6 +38,29 @@
   }
 </script>
 
+<!-- An address, or a file from this device in its place. -->
+{#snippet source(key: 'm3u' | 'guide', name: string, placeholder: string, accept: string)}
+  {@const file = files[key]}
+  {@const field = key === 'm3u' ? 'url' : 'guide'}
+  <div class="group">
+    <label class="row" for="src-{key}">{name} {file ? 'file' : 'URL'}{#if key === 'guide'} <span class="optional">Optional</span>{/if}</label>
+    <div class="source">
+      {#if file}
+        <output id="src-{key}" class="field file"><Icon name="file" size={16} /><span>{file.name}</span><small>{size(file)}</small></output>
+        <button type="button" class="btn pick" onclick={() => (files[key] = undefined)}><Icon name="close" size={16} />Remove</button>
+      {:else}
+        <input id="src-{key}" class="field" bind:value={sources.m3u[field]} onchange={key === 'm3u' ? liftCredentials : undefined}
+          {placeholder} inputmode="url" required={key === 'm3u'} />
+        <label class="btn pick" title="Open a file from this device">
+          <Icon name="file" size={16} />File
+          <input type="file" {accept} onchange={(e) => (files[key] = e.currentTarget.files?.[0])} />
+        </label>
+      {/if}
+    </div>
+    {#if key === 'guide'}<small>XMLTV, .xml or .xml.gz</small>{/if}
+  </div>
+{/snippet}
+
 <main>
   <form onsubmit={(e) => { e.preventDefault(); onsubmit(); }}>
     <div class="brand"><span class="mark"><Icon name="tv" size={22} /></span> iptvc</div>
@@ -46,7 +72,7 @@
     </div>
 
     {#if sources.mode === 'm3u'}
-      <label>Playlist URL <input class="field" bind:value={sources.m3u.url} onchange={liftCredentials} placeholder="https://example.com/playlist.m3u" inputmode="url" required /></label>
+      {@render source('m3u', 'Playlist', 'https://example.com/playlist.m3u', '.m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl')}
       <fieldset>
         <legend class="row">Account <span class="optional">Optional</span></legend>
         <div class="pair">
@@ -54,11 +80,7 @@
           <input class="field" type="password" bind:value={password} placeholder="Password" autocomplete="current-password" aria-label="Password" />
         </div>
       </fieldset>
-      <label>
-        <span class="row">Guide URL <span class="optional">Optional</span></span>
-        <input class="field" bind:value={sources.m3u.guide} placeholder="https://example.com/guide.xml" inputmode="url" />
-        <small>XMLTV, .xml or .xml.gz</small>
-      </label>
+      {@render source('guide', 'Guide', 'https://example.com/guide.xml', '.xml,.gz,application/xml,text/xml,application/gzip')}
     {:else}
       <label>Server <input class="field" bind:value={sources.xtream.server} placeholder="https://iptv.example.com" inputmode="url" required /></label>
       <label>Username <input class="field" bind:value={sources.xtream.username} autocomplete="username" required /></label>
@@ -82,7 +104,15 @@
   .modes button { height: 2.1rem; border-radius: 7px; color: var(--muted); font-weight: 500; transition: background 0.15s var(--ease), color 0.15s var(--ease); }
   .modes button:hover { color: var(--text); }
   .modes .on { background: var(--surface-3); color: var(--text); }
-  label { display: grid; gap: 0.35rem; font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+  label, .group { display: grid; gap: 0.35rem; font-size: 0.85rem; font-weight: 500; color: var(--muted); }
+  .source { display: flex; gap: 0.5rem; }
+  .source .field { flex: 1; min-width: 0; }
+  .file { display: flex; align-items: center; gap: 0.5rem; color: var(--text); font-weight: 400; }
+  .file span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick { position: relative; display: inline-flex; flex: none; height: 2.5rem; gap: 0.4rem; color: var(--text); cursor: pointer; }
+  /* The file input stays focusable (keyboard) but unseen: its label is the button. */
+  .pick input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
   .row { display: flex; align-items: center; gap: 0.5rem; }
   .optional { padding: 0.05rem 0.45rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: var(--accent); background: var(--accent-soft); }
   small { color: var(--faint); font-weight: 400; font-size: 0.8rem; }
